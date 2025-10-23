@@ -1,0 +1,208 @@
+---
+title: Modèle source-filtre
+jupyter: python3
+code-fold: true
+number-sections: true
+toc: true
+html:
+    embed-resources: true
+---
+
+```{python}
+#| code-fold: true
+import pandas as pd
+import numpy as np
+import scipy.signal, scipy.io
+import IPython
+# %matplotlib ipympl
+import matplotlib.pyplot as plt
+import librosa
+import seaborn as sns
+```
+
+## Sons de synthèse
+
+### Signaux de corde
+
+Des signaux de cordes (force au niveau du chevalet) ont été mesurés à l'aide d'un système comme celui-ci :
+
+![Un chevlet instrumenté avec des capteurs de force](https://euphonics.org/wp-content/uploads/2021/11/Bridge-sensor-small-1024x672.jpg "String force")
+
+Les mesures ont été réalisées par un collaborateur de Claudia en Angleterre il y a quelques années. Je ne sais pas ce qu'est devenu le violon ensuite. Claudia avait essayé de faire instrumenter un chevalet l'année dernière, mais les données n'étaient pas très bonnes. À ce jour je n'ai donc accès qu'à trois signaux d'une vingtaine de secondes, et je ne peux pas vérifier si les données sont fiables (répétables, au moins). 
+
+```{python}
+string_signals = pd.read_pickle("../data/processed/string_signals.pkl")
+
+# IPython.display.display(string_signals)
+
+fig, axs = plt.subplots(string_signals.shape[0], 1)
+for i, row in string_signals.iterrows():
+    f, t, Y = scipy.signal.stft(row.y, row.sr)
+    S = np.abs(librosa.stft(row.y))
+    D = librosa.amplitude_to_db(S, ref=np.max)
+    librosa.display.specshow(D, y_axis="mel", x_axis="time", sr=row.sr, ax=axs[i])
+    axs[i].set_ylim([100, 22050])
+    axs[i].set_title(row.filename)
+fig.suptitle("String force signals")
+
+plt.tight_layout()
+```
+
+### Mesures de rayonnement
+
+Nous avons fait des mesures de rayonnement sur les trois violons de l'expérience au CNSM. Cela consiste à exciter le chevalet (avec un marteau d'impact, par exemple) et à mesurer le son produit par le corps du violon à l'aide d'un microphone.
+
+```{python}
+radiativities = pd.read_pickle("../data/processed/radiativities.pkl")
+groups = radiativities.groupby("violin")
+
+fig, axs = plt.subplots(3, 1, figsize=(5, 10), sharex=True, sharey=True)
+for i, (violin, rows_idx) in enumerate(groups.groups.items()):
+    rows = radiativities.loc[rows_idx]
+    axs[i].set_title(violin)
+    axs[i].set_xlabel("Frequency (Hz)")
+    axs[i].set_ylabel("Amplitude (dB)")
+    axs[i].grid()
+    for j, row in rows.iterrows():
+        axs[i].plot(row.f, row.S)
+
+axs[-1].set_xscale("log")
+axs[-1].set_yscale("log")
+axs[-1].set_xlim(200, 5000)
+fig.suptitle("Violin radiativities")
+plt.tight_layout()
+```
+
+On peut déjà observer qu'il y a une assez grande variabilité entre les mesures. Le protocole est encore "jeune", et de nombreux facteurs peuvent changer la mesure (comment atténuer les cordes lors ? Comment avoir un impact le plus répétable possible ? Où taper sur le chevalet ?)
+
+### Sons de synthèse par convolution
+Si l'on suppose que la vibration des cordes est filtrée linéairement par le corps de l'instrument, on peut produire des sons de synthèse : 
+
+$$ y(t) = y_{string}(t) * y_{body}(t) $$
+
+```{python}
+y_string = string_signals.iloc[0].y
+y_body = radiativities.iloc[0].y
+sr = 48000  # Every signal has been sampled at 48kHz.
+
+y_convolution = scipy.signal.convolve(y_string, y_body, mode="same")
+
+fig, ax = plt.subplots()
+# f, t, Y = scipy.signal.stft(y_convolution, sr)
+S = np.abs(librosa.stft(y_convolution))
+f = librosa.fft_frequencies(sr=sr)
+D = librosa.amplitude_to_db(S, ref=np.max)
+librosa.display.specshow(D, y_axis="mel", x_axis="time", sr=sr, ax=ax)
+ax.set_ylim([100, 22050])
+ax.set_title("Glazounov")
+
+plt.tight_layout()
+IPython.display.Audio(y_convolution, rate=sr)
+```
+
+### Comparaison filtre - son synthèse
+
+La figure suivante présente la radiativité du corps d'un violon (mesurée en chambre anéchoïque) ainsi que le LTAS d'un son de synthèse généré à partir de cette radiativité. Les courbes en transparences correspondent aux spectres de chaque fenêtre de la STFT du son de synthèse (le LTAS est alors la moyenne temporelle de ces spectres).
+
+```{python}
+row_radiativity = radiativities.iloc[0]
+
+ltas = np.mean(S, axis=-1)
+
+fig, ax = plt.subplots()
+ax.plot(
+    row_radiativity.f, row_radiativity.S / row_radiativity.S.max(), label="Radiativité"
+)
+ax.plot(f, ltas / ltas.max(), label="LTAS : son de synthèse")
+ax.plot(f, S[:, ::10] / S.max(), c="black", alpha=0.05)
+ax.set_xscale("log")
+ax.set_yscale("log")
+ax.set_xlim(200, 5000)
+ax.grid()
+ax.legend()
+```
+
+## Sons réels
+
+On peut faire exactement la même comparaison avec les enregsitrements qu'ont réalisés les violonistes sur les trois violons de l'expérience du CNSM :
+
+```{python}
+filepath = "/home/hugo/Thèse/identification/data/processed/dataset_cnsm.pkl"
+recordings = pd.read_pickle(filepath)
+
+row_recording = recordings[
+    (recordings.violin == "A") & (recordings.extract == "gamme")
+].iloc[2]
+
+y, sr = librosa.load(
+    row_recording.file,
+    sr=None,
+    offset=row_recording.start,
+    duration=row_recording.end - row_recording.start,
+)
+
+n_fft = 4096
+fig, ax = plt.subplots()
+# f, t, Y = scipy.signal.stft(y_convolution, sr)
+S = np.abs(librosa.stft(y, n_fft=n_fft))
+f = librosa.fft_frequencies(sr=sr, n_fft=n_fft)
+D = librosa.amplitude_to_db(S, ref=np.max)
+librosa.display.specshow(D, y_axis="mel", x_axis="time", sr=sr, ax=ax)
+ax.set_ylim([100, 22050])
+ax.set_title("Gamme")
+
+plt.tight_layout()
+
+IPython.display.Audio(y, rate=sr)
+```
+
+### Comparaison filtre - son réel
+
+```{python}
+row_radiativity = radiativities.iloc[0]
+
+ltas = np.mean(S, axis=-1)
+
+fig, ax = plt.subplots()
+ax.plot(
+    row_radiativity.f, row_radiativity.S / row_radiativity.S.max(), label="Radiativité"
+)
+ax.plot(f, ltas / ltas.max(), label="LTAS : son enregistré")
+ax.plot(f, S[:, ::10] / S.max(), alpha=0.05, c="black")
+ax.set_xscale("log")
+ax.set_yscale("log")
+ax.set_xlim(200, 5000)
+ax.grid()
+ax.legend()
+```
+
+## Appendix 1 : Modèle source-filtre et STFT
+
+```{python}
+row_string = string_signals.loc[0]
+row_radiativity = radiativities.iloc[0]
+
+# Compute the convolution
+y_convolution = scipy.signal.convolve(row_string.y, row_radiativity.y, mode="same")
+
+# Compute the convolution as a multiplication in frequency domain (same as above)
+n = len(row_string.y)
+Y_string = np.fft.rfft(row_string.y, n=n)
+Y_body = np.fft.rfft(row_radiativity.y, n=n)
+Y_ft = Y_string * Y_body
+y_ft = np.fft.irfft(Y_ft, n=n)
+
+# Compute the convolution in the short-time frequency domain (not mathematically true)
+N = 2**13
+t, f, Y_string = scipy.signal.stft(row_string.y, nperseg=N)
+Y_body = np.fft.rfft(row_radiativity.y[:N], n=N)
+Y_stft = Y_string * Y_body[:, np.newaxis]
+t, y_stft = scipy.signal.istft(Zxx=Y_stft)
+
+fig, ax = plt.subplots()
+ax.plot(y_convolution, label="Convolution (Scipy)")
+ax.plot(y_ft, label="FT product")
+ax.plot(y_stft, label="STFT product")
+ax.legend(loc="upper right")
+```
+
