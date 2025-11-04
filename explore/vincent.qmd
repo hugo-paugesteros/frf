@@ -6,6 +6,8 @@ number-sections: true
 toc: true
 html:
     embed-resources: true
+execute: 
+  enabled: false
 ---
 
 ```{python}
@@ -14,7 +16,6 @@ import pandas as pd
 import numpy as np
 import scipy.signal, scipy.io
 import IPython
-# %matplotlib ipympl
 import matplotlib.pyplot as plt
 import librosa
 import seaborn as sns
@@ -141,7 +142,7 @@ y, sr = librosa.load(
     duration=row_recording.end - row_recording.start,
 )
 
-n_fft = 4096
+n_fft = 2**14
 fig, ax = plt.subplots()
 # f, t, Y = scipy.signal.stft(y_convolution, sr)
 S = np.abs(librosa.stft(y, n_fft=n_fft))
@@ -161,7 +162,7 @@ IPython.display.Audio(y, rate=sr)
 ```{python}
 row_radiativity = radiativities.iloc[0]
 
-ltas = np.mean(S, axis=-1)
+ltas = np.median(S, axis=-1)
 
 fig, ax = plt.subplots()
 ax.plot(
@@ -206,3 +207,75 @@ ax.plot(y_stft, label="STFT product")
 ax.legend(loc="upper right")
 ```
 
+# Exploration
+
+## Signaux de corde
+
+```{python}
+row_string = string_signals.iloc[0]
+row_string.y /= row_string.y.max()
+
+row_string.y = y
+
+N = 2**14
+f0, voiced_flag, voiced_probs = librosa.pyin(
+    row_string.y,
+    sr=row_string.sr,
+    fmin=180,
+    fmax=2000,
+    frame_length=N,
+)
+
+S = np.abs(librosa.stft(row_string.y, n_fft=N))
+f = librosa.fft_frequencies(sr=48000, n_fft=N)
+print(S.shape)
+
+fig, ax = plt.subplots()
+ax.plot(f, S[:, f0 == f0[200]], alpha=0.1)
+ax.set_xscale('log')
+ax.set_yscale('log')
+ax.set_xlim(200, 5000)
+```
+
+Soient :
+
+- $s \in \mathbb{R}^L$ un signal discret de taille $L$.
+- $h \in \mathbb{R}^N$ une réponse impulsionnelle finie discrète de taille $N$.
+- $M$ une taille de fenêtre telle que $M < L$.
+
+Supposons que :
+$$ y[n] = s[n] * h[n] \triangleq \sum_{k=0}^{L+N-2} s[k]h[n-k] $$
+
+Regardons ce que vaut $y$ sur $[[0, M-1]]$ :
+
+$$
+\begin{align}
+    y[n]    &= \sum_{k=0}^{L+N-2} s[k]h[n-k] \\
+            &= \sum_{k=0}^{M-1} s[k]h[n-k] + \sum_{k=M-1}^{L} s[k]h[n-k] \\
+            &= \sum_{k=0}^{M-N-2} s_0[k]h[n-k] + \sum_{k=M-1}^{L} s[k]h[n-k] \\
+            &= (s_0\_ \circledast h\_)[n] + \sum_{k=M-1}^{L} s[k]h[n-k] \\
+\end{align}
+$$
+
+où :
+
+- $s_0 = s|_{[[0, M-1]]}$
+- $s_0\_$ est $s_0$ _zero-paddée_ de $N-1$ zéros
+- $h\_$ est $h$ _zero-paddée_ de $M-1$ zéros
+
+Or :
+
+$$ DFT{(s_0\_ \circledast h\_)}[k] = DFT{(s_0\_)}[k] \cdot DFT{(h\_)}[k] $$
+
+Si l'on ajoute des zéros à gauche et à droite de $y$, on obtient :
+$$ y[n] = \sum_{k=0}^{} \frac{H}{M} y_k[n] $$
+
+En posant :
+
+$$ 
+\begin{align}
+STFT(y)[k, n]   &\triangleq DFT(y_n)[k] \\
+                &= DFT(s_n\_ \circledast h\_)[k] \\
+                &= DFT(s_n\_)[k] \cdot DFT(h\_)[k] \\
+\end{align}
+$$

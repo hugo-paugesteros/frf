@@ -1,0 +1,288 @@
+---
+title: Théorème de convolution et STFT
+jupyter: python3
+code-fold: true
+number-sections: true
+toc: true
+html:
+    embed-resources: true
+#execute: 
+# enabled: false
+# format:
+#   typst:
+#     filters:
+#     - typst-math
+---
+
+```{python}
+import pandas as pd
+import numpy as np
+import scipy.signal
+import IPython
+import matplotlib.pyplot as plt
+
+SR = 48000
+
+# Load a string signal
+string_signals = pd.read_pickle("../data/processed/string_signals.pkl")
+y_string = string_signals.loc[0].y
+
+
+# Load a string signal
+admittances = pd.read_pickle("../data/processed/radiativities.pkl")
+y_body = admittances.loc[0].y
+```
+
+# Définitions
+
+## Au commencement...
+
+Soient :
+
+- $s \in \mathbb{R}^{N_s}$ un signal discret de taille $L$ (la source).
+- $h \in \mathbb{R}^{N_h}$ une réponse impulsionnelle finie discrète de taille $N$ (le filtre).
+
+```{python}
+s = string_signals.loc[0].y
+h = admittances.loc[0].y
+
+N_s = len(s)
+N_h = len(h)
+
+fig, axs = plt.subplots(2, sharex=True)
+axs[0].plot(s)
+axs[0].set_title(f"Source signal (N_s = {N_s})")
+axs[1].plot(h)
+axs[1].set_title(f"Filter signal (N_h = {N_h})")
+plt.tight_layout()
+
+print("String signal :")
+IPython.display.display(IPython.display.Audio(s, rate=SR))
+
+print("Radiativity signal :")
+IPython.display.display(IPython.display.Audio(h, rate=SR))
+```
+
+
+## Convolution(s)
+
+Soient :
+
+- $N_1 > N_2$
+- $y_1 \in \mathbb{R}^{N_1}$  
+- $y_2 \in \mathbb{R}^{N_2}$
+- $N \triangleq N_1 + N_2 - 1$
+
+Soit :
+$$ y = s * h $$
+
+On peut définir la validité du produit de convolution discret de plusieurs façons :
+
+- *full*, où les signaux sont complétés au besoin par des zéros et où le produit de convolution est calculé dès qu'il y a un recouvrement de un échantillon entre les deux signaux : 
+$$(y_1 \; *_f \; y_2)[n] \triangleq \sum_{k=0}^{N - 1} y_1[k] y_2[n-k], \qquad n \in [[0, N - 1]] $$
+Le résultat est de taille $N_1 + N_2 - 1$.
+
+- *valid*, où le produit de convolution n'est calculé que sur les points où il y a un recouvrement total de $y_2$ sur $y_1$ :
+$$(y_1 \; *_v \; y_2)[n] \triangleq (y_1 \; *_f \; y_2)[n + (N_2 - 1)], \qquad n \in [[0, N_1 - 1]] $$
+Le résultat est de taille $N_1 - N_2 + 1$.
+
+```{python}
+y_f = scipy.signal.convolve(s, h)
+y_v = scipy.signal.convolve(s, h, mode="valid")
+
+fig, ax = plt.subplots()
+ax.set_title("s * h")
+ax.plot(y_f, alpha=.5, label="Full")
+ax.plot(np.arange(len(y_v)) + N_h - 1 , y_v, alpha=.5, label="Valid")
+plt.tight_layout()
+ax.legend()
+
+print("La convolution :")
+IPython.display.display(IPython.display.Audio(y_f, rate=SR))
+```
+
+## Fenêtrage
+
+Soient :
+
+- $M$ une taille de fenêtre telle que $M < N_s$.
+- $H$ une taille de décalage de cette fenêtre.
+
+On note :
+
+$$y_m \triangleq y[mH; mH + M - 1]$$
+
+la $m$-ième fenêtre du signal $y$.
+
+
+## Zéro-padding
+
+On note $y\__N$ le signal $y$ complété par des $0$ pour former un signal de taille $N$.
+
+# Propriétés
+
+## Théorème de convolution discret
+
+Soient :
+
+- $y_1 \in \mathbb{R}^{N_1}$  
+- $y_2 \in \mathbb{R}^{N_2}$  
+
+On note $N = N_1 + N_2 - 1$.
+
+Alors :
+$$ DFT(y_1 \; *_f \; y_2) = DFT(y_1\__N) \times DFT(y_2\__N) $$
+
+# La preuve finale
+
+$$
+\begin{align}
+    y|_{[mH + N_h -1, mH + M-1]} 
+      &= (s *_f h)|_{[mH + N-1, mH + M-1]} \\
+      &= (s *_v h)|_{[mH, mH + M - N_h]} \\
+      &= (s|_{[mH, mH + M - 1]} *_v h|_{[0, N_h - 1]}) \\
+      &= (s_m *_v h) \\
+      &= (s_m *_f h)|_{[N_h-1, M-1]} \\
+      &= IDFT( DFT(s_m\__N) \times DFT(h\__N) )|_{[N_h-1, M-1]} \\
+\end{align}
+$$
+
+On peut choisir $H$ tel que le dernier échantillon de $(s_m *_v h)$ soit celui juste avant le premier échantillon de $(s_{m+1} *_v h)$ :
+
+$$
+\begin{align}
+    & (m+1)H + N_h - 1 = mH + M \\
+    \implies & H = M - N_h + 1
+\end{align}
+$$
+
+On a alors :
+
+$$
+  y_m|_{[N_h - 1, M - 1]} = IDFT( DFT(s_m\__N) \times DFT(h\__N) )|_{[N_h-1, M-1]}
+$$
+
+Et les $y_m$ recouvrent tout le signal $y$.
+
+```{python}
+#|output: false
+M = 2**16
+H = M - N_h + 1
+n = M + N_h - 1
+
+w = np.zeros(M)
+w[N_h:] = 1
+f, t, Y = scipy.signal.stft(
+    x=y_f,
+    window=w,
+    nperseg=M,
+    noverlap=M - H,
+    nfft=n,
+    return_onesided=False,
+    padded=False,
+    # boundary=None,
+)
+Y *= w.sum()
+
+Y[:, 0] = np.fft.fft(y_f[:M], n=n)
+print(
+    np.real(np.fft.ifft(Y[:, 0], n=n))[:M]
+)
+print(y_f[:M])
+
+w = np.ones(M)
+s_ = np.pad(s, [(N_h - 1, 0)], mode="constant")
+f, t, S = scipy.signal.stft(
+    x=s,
+    window="rect",
+    nperseg=M,
+    noverlap=M - H,
+    nfft=n,
+    return_onesided=False,
+    padded=False,
+    boundary=None,
+)
+S *= M
+
+S[:, 0] = np.fft.fft(s[:M], n=n)
+HH = np.fft.fft(h, n=n)
+Y_hat = S * HH[:, np.newaxis]
+
+print(
+    np.real(np.fft.ifft(Y_hat[:, 0], n=n))[:M]
+)
+# print(Y_hat[0])
+
+
+
+# fig, axs = plt.subplots(2, sharex=True)
+# axs[0].imshow(np.log(np.abs(Y)), aspect='auto', origin="lower")
+# axs[1].imshow(np.log(np.abs(Y_hat)), aspect='auto', origin="lower")
+```
+
+
+```{python}
+#|output: false
+w = np.ones(M)
+w[N_h:] = 1
+Y = [
+    np.fft.fft(y_f[m * H : m * H + M] * w, n=n)
+    for m in range(15)
+]
+
+Y_hat = [
+    np.fft.fft(s[m * H : m * H + M] * w, n=n) * HH
+    for m in range(15)
+]
+
+print(Y[0])
+print(Y_hat[0])
+
+print(
+    np.real(np.fft.ifft(Y[0], n=n))[:M]
+)
+print(
+    np.real(np.fft.ifft(Y_hat[0], n=n))[:M]
+)
+```
+
+
+```{python}
+#|output: false
+N_s = 10
+s = np.arange(N_s)
+N_h = 3
+h = np.arange(N_h)+1
+
+M = 6
+n = M + N_h - 1
+
+w = np.zeros(M)
+w[N_h-1:] = 1
+y = scipy.signal.convolve(s, h)[:M]
+# y = scipy.signal.convolve(s[:M], h)
+Y = np.fft.fft(y*w, n=n)
+
+S = np.fft.fft(s[:M], n=n)
+H = np.fft.fft(h, n=n)
+Y_hat = S * H
+y = np.real(np.fft.ifft(Y))
+y_hat = np.real(np.fft.ifft(Y_hat))
+
+w = np.zeros(n)
+w[N_h-1:-N_h+1] = 1
+
+print(y)
+print(y_hat)
+
+print("------")
+
+n = Y_hat.shape[0]
+Y = np.fft.fft(y)
+W = np.fft.fft(w)
+Y_hat = np.convolve(np.tile(Y_hat, 2), W)[n:2 * n]
+
+print(np.fft.ifft(Y))
+print(np.fft.ifft(Y_hat)/8)
+
+```
